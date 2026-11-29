@@ -46,6 +46,28 @@ O XML é lido diretamente e é exato. PDF e foto são lidos pela IA do Claude
 Notas repetidas são contadas só uma vez — inclusive a mesma nota salva em XML
 e em PDF (o programa reconhece pela chave de acesso e usa o XML).
 
+## Notas de serviço (NFS-e)
+
+O XML da NFS-e do padrão nacional (contabilidade, locação, manutenção...) é
+lido direto, como o da NF-e. O item vai para a categoria pela descrição do
+serviço (ex.: "contabilidade" → **Serviços**).
+
+## Lançamentos manuais (notas sem XML)
+
+Para uma nota que só existe em PDF ou papel, sem usar a IA paga, crie um
+arquivo `.csv` dentro de `notas/` (ex.: `notas/lancamentos.csv`), uma linha
+por item, separado por ponto e vírgula:
+
+```
+data;fornecedor;numero;descricao;quantidade;unidade;valor;chave;arquivo
+13/07/2026;SINGULAR MEDICAMENTOS;257063;FAULDFLUOR 500MG C/5;1;CX;246,59;;NFE-257063.pdf
+```
+
+`chave` (chave de acesso) e `arquivo` (nome do PDF) são opcionais, mas
+ajudam: com eles o programa sabe que aquele PDF já foi lançado e não tenta
+lê-lo de novo. Você também pode pedir ao Claude, numa conversa, para ler os
+PDFs e montar esse arquivo.
+
 ## Notas em PDF ou foto
 
 PDF e fotos são enviados para a API do Claude (Anthropic), que lê a nota e

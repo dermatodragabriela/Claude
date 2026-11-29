@@ -114,6 +114,90 @@ def ler_nota(arquivo: Path, regras):
     return chave, itens
 
 
+NS_NFSE = {"s": "http://www.sped.fazenda.gov.br/nfse"}
+
+
+def ler_nfse(arquivo: Path, regras):
+    """NFS-e do padrão nacional (nota de serviço: contabilidade, locação...)."""
+    raiz = ET.parse(arquivo).getroot()
+    inf = raiz.find(".//s:infNFSe", NS_NFSE)
+    if inf is None:
+        raise ValueError("não parece ser um XML de NF-e, NFC-e ou NFS-e nacional")
+
+    def t(caminho):
+        achado = inf.find(caminho, NS_NFSE)
+        return achado.text.strip() if achado is not None and achado.text else ""
+
+    chave = re.sub(r"\D", "", inf.get("Id", "")) or arquivo.stem
+    descricao = t(".//s:serv/s:cServ/s:xDescServ") or t("s:xTribNac") or "Serviço"
+    valor = float(t(".//s:vServPrest/s:vServ") or t("s:valores/s:vLiq") or 0)
+    return chave, [{
+        "Data": (t(".//s:infDPS/s:dhEmi") or t("s:dhProc"))[:10],
+        "Fornecedor": t("s:emit/s:xFant") or t("s:emit/s:xNome"),
+        "Nº nota": t("s:nNFSe"),
+        "Produto": descricao,
+        "Quantidade": 1.0,
+        "Unidade": "SERV",
+        "Unid. por embalagem": 1,
+        "Valor (R$)": round(valor, 2),
+        "Categoria": classificar(descricao + " " + t("s:xTribNac"), regras),
+        "Origem": "XML NFS-e",
+        "Chave": chave,
+        "Arquivo": arquivo.name,
+    }]
+
+
+def ler_xml(arquivo: Path, regras):
+    raiz = ET.parse(arquivo).getroot()
+    if raiz.find(".//s:infNFSe", NS_NFSE) is not None or raiz.tag.endswith("}NFSe"):
+        return ler_nfse(arquivo, regras)
+    return ler_nota(arquivo, regras)
+
+
+def ler_lancamentos(arquivo: Path, regras):
+    """
+    Notas digitadas à mão (ou lidas pelo Claude numa conversa), uma linha por item:
+    data;fornecedor;numero;descricao;quantidade;unidade;valor;chave;arquivo
+    A data pode ser 2026-07-13 ou 13/07/2026; valores com vírgula ou ponto.
+    """
+    def numero(v):
+        v = (v or "").strip().replace("R$", "").strip()
+        if "," in v:
+            v = v.replace(".", "").replace(",", ".")
+        return float(v or 0)
+
+    def data_iso(v):
+        v = (v or "").strip()
+        achado = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", v)
+        return f"{achado[3]}-{int(achado[2]):02d}-{int(achado[1]):02d}" if achado else v[:10]
+
+    notas = {}
+    with open(arquivo, encoding="utf-8-sig") as f:
+        for n, linha in enumerate(csv.DictReader(f, delimiter=";"), start=2):
+            if not any((v or "").strip() for v in linha.values()):
+                continue
+            linha = {k.strip().lower(): (v or "").strip() for k, v in linha.items() if k}
+            descricao = linha.get("descricao", "")
+            # sem chave de acesso, a nota é identificada por fornecedor + número
+            chave = re.sub(r"\D", "", linha.get("chave", "")) or \
+                f"manual:{normalizar(linha.get('fornecedor', ''))}:{linha.get('numero', '')}"
+            notas.setdefault(chave, []).append({
+                "Data": data_iso(linha.get("data")),
+                "Fornecedor": linha.get("fornecedor", ""),
+                "Nº nota": linha.get("numero", ""),
+                "Produto": descricao,
+                "Quantidade": numero(linha.get("quantidade") or "1"),
+                "Unidade": linha.get("unidade", ""),
+                "Unid. por embalagem": unidades_por_embalagem(descricao),
+                "Valor (R$)": round(numero(linha.get("valor")), 2),
+                "Categoria": classificar(descricao, regras),
+                "Origem": "Lançamento manual",
+                "Chave": chave,
+                "Arquivo": linha.get("arquivo") or f"{arquivo.name} (linha {n})",
+            })
+    return list(notas.items())
+
+
 def ler_nota_ia(arquivo: Path, regras, cliente):
     """PDF ou foto: a IA extrai os dados; aqui viram as mesmas linhas do XML."""
     dados = leitor_ia.ler_arquivo(arquivo, PASTA_CACHE_IA, cliente)
@@ -160,34 +244,61 @@ def ler_nota_ia(arquivo: Path, regras, cliente):
 def main():
     regras = carregar_categorias()
     todos_arquivos = [a for a in PASTA_NOTAS.rglob("*") if a.is_file()]
-    # XML primeiro: se a mesma nota existir em XML e em PDF, vale o XML (é exato)
+    # Ordem de prioridade quando a mesma nota aparece em mais de um arquivo:
+    # XML (exato) > lançamento manual (.csv) > PDF/foto lidos pela IA.
     xmls = sorted(a for a in todos_arquivos if a.suffix.lower() == ".xml")
-    outros = sorted(a for a in todos_arquivos if a.suffix.lower() in leitor_ia.EXTENSOES)
+    csvs = sorted(a for a in todos_arquivos if a.suffix.lower() == ".csv")
+    pdfs_e_fotos = sorted(a for a in todos_arquivos if a.suffix.lower() in leitor_ia.EXTENSOES)
     ignorados = sorted(a for a in todos_arquivos
-                       if a.suffix.lower() not in leitor_ia.EXTENSOES | {".xml"}
+                       if a.suffix.lower() not in leitor_ia.EXTENSOES | {".xml", ".csv"}
                        and not a.name.startswith("."))
-    if not xmls and not outros:
-        print(f"Nenhuma nota (.xml, .pdf, .jpg, .png) encontrada em: {PASTA_NOTAS}")
+    if not xmls and not csvs and not pdfs_e_fotos:
+        print(f"Nenhuma nota (.xml, .csv, .pdf, .jpg, .png) encontrada em: {PASTA_NOTAS}")
         sys.exit(1)
 
-    cliente = leitor_ia.criar_cliente() if outros else None
     vistas, todos, problemas, conferencias = set(), [], [], []
-    for arq in xmls + outros:
-        try:
-            if arq.suffix.lower() == ".xml":
-                chave, itens = ler_nota(arq, regras)
-                conferencia = None
-            else:
-                chave, itens, conferencia = ler_nota_ia(arq, regras, cliente)
-        except Exception as erro:
-            problemas.append(f"{arq.relative_to(PASTA_NOTAS)}: {erro}")
-            continue
+    pdfs_ja_lancados = []
+
+    def incluir(chave, itens, conferencia=None):
         if chave in vistas:  # mesma nota salva duas vezes
-            continue
+            return False
         vistas.add(chave)
         todos.extend(itens)
         if conferencia:
             conferencias.append(conferencia)
+        return True
+
+    for arq in xmls:
+        try:
+            incluir(*ler_xml(arq, regras))
+        except Exception as erro:
+            problemas.append(f"{arq.relative_to(PASTA_NOTAS)}: {erro}")
+    for arq in csvs:
+        try:
+            for chave, itens in ler_lancamentos(arq, regras):
+                incluir(chave, itens)
+        except Exception as erro:
+            problemas.append(f"{arq.relative_to(PASTA_NOTAS)}: {erro}")
+
+    # PDF/foto cuja nota já entrou por XML ou lançamento (pela chave no nome do
+    # arquivo) não precisa ser lido pela IA
+    # (ex.: "nota.xml" e "nota.pdf" com o mesmo nome também contam como a mesma nota)
+    nomes_lancados = {i["Arquivo"] for i in todos} | {Path(i["Arquivo"]).stem for i in todos}
+    pendentes = []
+    for arq in pdfs_e_fotos:
+        digitos = re.findall(r"\d{44,}", arq.stem)
+        if (arq.name in nomes_lancados or arq.stem in nomes_lancados
+                or (digitos and digitos[0] in vistas)):
+            pdfs_ja_lancados.append(arq)
+        else:
+            pendentes.append(arq)
+
+    cliente = leitor_ia.criar_cliente() if pendentes else None
+    for arq in pendentes:
+        try:
+            incluir(*ler_nota_ia(arq, regras, cliente))
+        except Exception as erro:
+            problemas.append(f"{arq.relative_to(PASTA_NOTAS)}: {erro}")
 
     if not todos:
         for p in problemas:
@@ -239,8 +350,16 @@ def main():
                         .reset_index().sort_values("Valor (R$)", ascending=False))
     sem_cat = df[df["Categoria"] == SEM_CATEGORIA]
 
+    # Uma linha por nota, agrupadas por mês
+    notas = (df.groupby(["Mês", "Data", "Fornecedor", "Nº nota", "Chave", "Origem"], dropna=False)
+               .agg(**{"Valor (R$)": ("Valor (R$)", "sum"), "Nº de itens": ("Produto", "count"),
+                       "Arquivo": ("Arquivo", "first")})
+               .reset_index().sort_values(["Mês", "Data"]).drop(columns="Chave"))
+    notas["Data"] = notas["Data"].dt.strftime("%d/%m/%Y")
+
     with pd.ExcelWriter(ARQ_RELATORIO, engine="openpyxl") as xls:
         total_mensal.to_excel(xls, sheet_name="Total mensal", index=False)
+        notas.to_excel(xls, sheet_name="Notas por mês", index=False)
         resumo.to_excel(xls, sheet_name="Resumo por categoria", index=False)
         por_mes.to_excel(xls, sheet_name="Valor por mês")
         unidades_mes.to_excel(xls, sheet_name="Unidades por mês")
@@ -273,6 +392,9 @@ def main():
         print(f"\n{len(conferencias)} nota(s) lida(s) pela IA (PDF/foto). Confira a aba "
               "'Conferir leitura IA'" + (f" — {len(divergentes)} com diferença ou observação."
                                          if divergentes else "."))
+    if pdfs_ja_lancados:
+        print(f"\n{len(pdfs_ja_lancados)} PDF/foto não precisaram ser lidos: a mesma nota já "
+              "entrou pelo XML ou pelo lançamento manual.")
     for p in problemas:
         print("Não consegui ler:", p)
     for a in ignorados:
