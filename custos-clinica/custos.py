@@ -241,6 +241,125 @@ def ler_nota_ia(arquivo: Path, regras, cliente):
     return chave, itens, conferencia
 
 
+MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
+ARQ_TABELA_MENSAL = PASTA / "tabela_custos_mensal.xlsx"
+
+
+def nome_mes(mes: str) -> str:
+    """'2026-07' -> 'Jul/2026'."""
+    if not re.fullmatch(r"\d{4}-\d{2}", mes):
+        return mes
+    return f"{MESES[int(mes[5:]) - 1]}/{mes[:4]}"
+
+
+def gerar_tabela_mensal(df: pd.DataFrame, destino: Path):
+    """Planilha enxuta e formatada: custos por categoria x mês, e o detalhe de cada mês."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    moeda = '"R$" #,##0.00'
+    negrito = Font(bold=True)
+    titulo = Font(bold=True, size=14)
+    cabecalho_fill = PatternFill("solid", fgColor="1F4E78")
+    cabecalho_font = Font(bold=True, color="FFFFFF")
+    total_fill = PatternFill("solid", fgColor="D9E1F2")
+    mes_fill = PatternFill("solid", fgColor="BDD7EE")
+    linha = Side(style="thin", color="BFBFBF")
+    borda = Border(top=linha, bottom=linha, left=linha, right=linha)
+
+    def cabecalho(aba, n_linha, valores):
+        for c, v in enumerate(valores, start=1):
+            cel = aba.cell(n_linha, c, v)
+            cel.fill, cel.font, cel.border = cabecalho_fill, cabecalho_font, borda
+            cel.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    meses = sorted(df["Mês"].unique(), key=lambda m: (m == "SEM DATA", m))
+    wb = Workbook()
+
+    # --- Aba 1: categoria x mês ---
+    aba = wb.active
+    aba.title = "Custos por mês"
+    aba["A1"] = "Custos da clínica por mês"
+    aba["A1"].font = titulo
+    aba["A2"] = f"{nome_mes(meses[0])} a {nome_mes(meses[-1])}  ·  {df['Chave'].nunique()} notas"
+    cabecalho(aba, 4, ["Categoria"] + [nome_mes(m) for m in meses] + ["Total", "% do total"])
+
+    tabela = df.pivot_table(index="Categoria", columns="Mês", values="Valor (R$)",
+                            aggfunc="sum", fill_value=0).reindex(columns=meses, fill_value=0)
+    tabela["Total"] = tabela.sum(axis=1)
+    tabela = tabela.sort_values("Total", ascending=False)
+    total_geral = tabela["Total"].sum()
+
+    n = 5
+    for categoria, valores in tabela.iterrows():
+        aba.cell(n, 1, categoria).border = borda
+        for c, v in enumerate(list(valores), start=2):
+            cel = aba.cell(n, c, round(v, 2) if v else None)
+            cel.number_format, cel.border = moeda, borda
+        cel = aba.cell(n, len(meses) + 3, valores["Total"] / total_geral if total_geral else 0)
+        cel.number_format, cel.border = "0.0%", borda
+        aba.cell(n, len(meses) + 2).font = negrito
+        n += 1
+
+    linhas_total = [("Total do mês", [tabela[m].sum() for m in meses] + [total_geral], moeda),
+                    ("Nº de notas", [df.loc[df["Mês"] == m, "Chave"].nunique() for m in meses]
+                     + [df["Chave"].nunique()], "0")]
+    for rotulo, valores, formato in linhas_total:
+        aba.cell(n, 1, rotulo)
+        for c, v in enumerate(valores, start=2):
+            aba.cell(n, c, round(v, 2) if formato == moeda else v).number_format = formato
+        for c in range(1, len(meses) + 4):
+            cel = aba.cell(n, c)
+            cel.font, cel.fill, cel.border = negrito, total_fill, borda
+        n += 1
+
+    aba.column_dimensions["A"].width = 30
+    for c in range(2, len(meses) + 4):
+        aba.column_dimensions[get_column_letter(c)].width = 14
+    aba.freeze_panes = "B5"
+
+    # --- Aba 2: itens de cada mês, com subtotal ---
+    det = wb.create_sheet("Detalhe por mês")
+    det["A1"] = "Itens comprados em cada mês"
+    det["A1"].font = titulo
+    colunas = ["Data", "Fornecedor", "Nº nota", "Produto", "Categoria", "Qtd.", "Unid.", "Valor"]
+    n = 3
+    for m in meses:
+        do_mes = df[df["Mês"] == m].sort_values(["Data", "Fornecedor", "Nº nota"])
+        cel = det.cell(n, 1, f"{nome_mes(m)}  —  {do_mes['Chave'].nunique()} nota(s)")
+        for c in range(1, len(colunas) + 1):
+            det.cell(n, c).fill = mes_fill
+            det.cell(n, c).font = Font(bold=True, size=12)
+        n += 1
+        cabecalho(det, n, colunas)
+        n += 1
+        for _, item in do_mes.iterrows():
+            data = item["Data"].strftime("%d/%m/%Y") if pd.notna(item["Data"]) else ""
+            valores = [data, item["Fornecedor"], item["Nº nota"], item["Produto"],
+                       item["Categoria"], item["Quantidade"], item["Unidade"], item["Valor (R$)"]]
+            for c, v in enumerate(valores, start=1):
+                cel = det.cell(n, c, v)
+                cel.border = borda
+            det.cell(n, 6).number_format = "#,##0.##"
+            det.cell(n, 8).number_format = moeda
+            n += 1
+        det.cell(n, 7, "Total")
+        det.cell(n, 8, round(do_mes["Valor (R$)"].sum(), 2)).number_format = moeda
+        for c in (7, 8):
+            det.cell(n, c).font, det.cell(n, c).fill, det.cell(n, c).border = negrito, total_fill, borda
+        n += 2
+    for c, largura in enumerate([12, 30, 10, 60, 26, 8, 8, 14], start=1):
+        det.column_dimensions[get_column_letter(c)].width = largura
+
+    for planilha in (aba, det):
+        planilha.page_setup.orientation = "landscape"
+        planilha.page_setup.fitToWidth = 1
+        planilha.page_setup.fitToHeight = 0
+        planilha.sheet_properties.pageSetUpPr.fitToPage = True
+    wb.save(destino)
+
+
 def main():
     regras = carregar_categorias()
     todos_arquivos = [a for a in PASTA_NOTAS.rglob("*") if a.is_file()]
@@ -399,7 +518,9 @@ def main():
         print("Não consegui ler:", p)
     for a in ignorados:
         print("Ignorado (formato não lido):", a.relative_to(PASTA_NOTAS))
+    gerar_tabela_mensal(df, ARQ_TABELA_MENSAL)
     print(f"\nRelatório salvo em: {ARQ_RELATORIO}")
+    print(f"Tabela de custos por mês: {ARQ_TABELA_MENSAL}")
 
 
 if __name__ == "__main__":
