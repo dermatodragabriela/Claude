@@ -1,7 +1,11 @@
 # Custos da clínica por categoria
 
-Lê os arquivos **XML** das notas fiscais (NF-e e NFC-e), classifica cada item
+Lê as notas fiscais — **XML** (NF-e e NFC-e), **PDF** (DANFE) e **fotos**
+(.jpg, .png, .webp) de notas e cupons —, classifica cada item
 (café, papel, seringa, agulha...) e gera a planilha `relatorio_custos.xlsx`.
+
+O XML é lido diretamente e é exato. PDF e foto são lidos pela IA do Claude
+(veja **Notas em PDF ou foto** abaixo).
 
 ## Passo a passo (primeira vez)
 
@@ -9,14 +13,16 @@ Lê os arquivos **XML** das notas fiscais (NF-e e NFC-e), classifica cada item
    **"Add Python to PATH"** na instalação).
 2. Abra o Terminal (Windows: tecle Iniciar, digite `cmd`) e rode uma vez:
    ```
-   pip install pandas openpyxl
+   pip install pandas openpyxl anthropic pillow
    ```
+   (`anthropic` e `pillow` só são necessários para PDF e fotos.)
 3. Baixe esta pasta `custos-clinica` para o seu computador.
 
 ## Uso no dia a dia
 
-1. Salve os **XML** das notas dentro da pasta `notas/` (pode organizar em
-   subpastas, ex.: `notas/2026-11/`).
+1. Salve as notas (XML, PDF ou foto) dentro da pasta `notas/` (pode organizar
+   em subpastas, ex.: `notas/2026-11/`). O mês de cada nota vem da data de
+   emissão, não da pasta. Prefira o XML quando tiver: é exato e gratuito.
    - O fornecedor envia o XML por e-mail junto com o PDF da nota.
    - Também dá para baixar no Portal da NF-e / com a contabilidade
      (eles conseguem exportar todas as notas emitidas para o CNPJ da clínica).
@@ -35,8 +41,46 @@ Lê os arquivos **XML** das notas fiscais (NF-e e NFC-e), classifica cada item
    - **Por fornecedor**
    - **Todos os itens** – cada produto de cada nota
    - **Sem categoria** – itens que o programa não soube classificar
+   - **Conferir leitura IA** – só aparece se houver PDF/foto; veja abaixo
 
-Notas repetidas (mesmo arquivo salvo duas vezes) são contadas só uma vez.
+Notas repetidas são contadas só uma vez — inclusive a mesma nota salva em XML
+e em PDF (o programa reconhece pela chave de acesso e usa o XML).
+
+## Notas em PDF ou foto
+
+PDF e fotos são enviados para a API do Claude (Anthropic), que lê a nota e
+devolve fornecedor, data, itens e valores.
+
+**Configurar uma vez:**
+
+1. Crie uma conta em https://console.anthropic.com, adicione créditos e gere
+   uma chave de API (**API Keys → Create Key**).
+2. Guarde a chave como variável de ambiente `ANTHROPIC_API_KEY`:
+   - Windows: Iniciar → digite "variáveis de ambiente" → **Editar as variáveis
+     de ambiente do sistema** → **Variáveis de Ambiente** → em "Variáveis de
+     usuário" clique **Novo**: nome `ANTHROPIC_API_KEY`, valor = a chave.
+     Feche e abra o Terminal de novo.
+   - Mac/Linux: `export ANTHROPIC_API_KEY=sua-chave` (ou no `~/.zshrc`).
+   - Não coloque a chave em nenhum arquivo desta pasta.
+
+**Custo:** cada PDF/foto custa alguns centavos (depende do tamanho da nota).
+Cada arquivo é lido **uma vez só**: o resultado fica salvo na pasta
+`lidas_pela_ia/`, e rodar o programa de novo não cobra outra vez. Se apagar
+essa pasta, as notas serão lidas (e cobradas) de novo.
+
+**Privacidade:** o conteúdo das notas de PDF/foto é enviado para a Anthropic.
+Os XML não são enviados para lugar nenhum.
+
+**Confira a leitura.** A IA é boa, mas pode errar, principalmente em fotos
+tortas, borradas ou cupons apagados. A aba **Conferir leitura IA** mostra,
+para cada PDF/foto, o total da nota, a soma dos itens lidos, a diferença e
+qualquer observação da IA (ex.: "data ilegível"). Diferença diferente de zero
+pode ser desconto/frete no total da nota ou um item lido errado — abra o
+arquivo e confira. Itens sem data legível aparecem no mês **SEM DATA**.
+
+Dicas para fotos: nota inteira na foto, sem sombra, reta e bem focada.
+Fotos do iPhone em **.heic** não são lidas: mude a câmera para "Mais
+compatível" (JPG) ou envie como JPG.
 
 ## Ajustando as categorias
 
@@ -62,7 +106,8 @@ consumo real. Se houver estoque parado, o uso do mês pode ser diferente.
 
 ## Limitações
 
-- Precisa do **XML**. PDF/foto da nota (DANFE) ou cupom em papel não são lidos.
-- Valor do item = produto − desconto + frete/seguro/outros + IPI da nota.
+- Cupom em papel precisa ser fotografado ou escaneado.
+- PDF/foto dependem da leitura da IA: confira a aba **Conferir leitura IA**.
+- Valor do item (XML) = produto − desconto + frete/seguro/outros + IPI da nota.
 - A pasta `notas/exemplos` tem duas notas fictícias só para teste — apague-as
   quando for usar com notas reais.

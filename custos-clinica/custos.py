@@ -1,8 +1,11 @@
 """
-Custos da clínica por categoria a partir de notas fiscais eletrônicas (XML).
+Custos da clínica por categoria a partir das notas fiscais.
+
+Lê XML de NF-e/NFC-e diretamente. PDF (DANFE) e fotos de notas/cupons são
+lidos pela IA do Claude (precisa da chave da API; veja leitor_ia.py e o README).
 
 Como usar:
-  1. Coloque os arquivos .xml das notas na pasta "notas" (pode ter subpastas).
+  1. Coloque as notas (.xml, .pdf, .jpg, .png) na pasta "notas" (pode ter subpastas).
   2. Ajuste as categorias e palavras-chave em "categorias.csv" se quiser.
   3. Rode:  python custos.py
   4. Abra o arquivo "relatorio_custos.xlsx" que será criado.
@@ -16,8 +19,11 @@ from pathlib import Path
 
 import pandas as pd
 
+import leitor_ia
+
 PASTA = Path(__file__).resolve().parent
 PASTA_NOTAS = PASTA / "notas"
+PASTA_CACHE_IA = PASTA / "lidas_pela_ia"
 ARQ_CATEGORIAS = PASTA / "categorias.csv"
 ARQ_RELATORIO = PASTA / "relatorio_custos.xlsx"
 NS = {"nfe": "http://www.portalfiscal.inf.br/nfe"}
@@ -101,34 +107,98 @@ def ler_nota(arquivo: Path, regras):
             "Unid. por embalagem": unidades_por_embalagem(descricao),
             "Valor (R$)": round(valor, 2),
             "Categoria": classificar(descricao, regras),
+            "Origem": "XML",
             "Chave": chave,
             "Arquivo": arquivo.name,
         })
     return chave, itens
 
 
+def ler_nota_ia(arquivo: Path, regras, cliente):
+    """PDF ou foto: a IA extrai os dados; aqui viram as mesmas linhas do XML."""
+    dados = leitor_ia.ler_arquivo(arquivo, PASTA_CACHE_IA, cliente)
+    if not dados.get("e_nota_fiscal"):
+        raise ValueError("a IA não reconheceu uma nota fiscal neste arquivo")
+    chave_acesso = re.sub(r"\D", "", dados.get("chave_acesso") or "")
+    # a chave de acesso permite reconhecer a mesma nota salva em XML e em PDF
+    chave = chave_acesso if len(chave_acesso) == 44 else dados["hash"]
+    origem = "PDF (IA)" if arquivo.suffix.lower() == ".pdf" else "Foto (IA)"
+
+    itens = []
+    for item in dados["itens"]:
+        itens.append({
+            "Data": (dados.get("data_emissao") or "")[:10],
+            "Fornecedor": dados.get("fornecedor", ""),
+            "Nº nota": dados.get("numero", ""),
+            "Produto": item["descricao"],
+            "Quantidade": item["quantidade"],
+            "Unidade": item["unidade"],
+            "Unid. por embalagem": unidades_por_embalagem(item["descricao"]),
+            "Valor (R$)": round(item["valor_total"], 2),
+            "Categoria": classificar(item["descricao"], regras),
+            "Origem": origem,
+            "Chave": chave,
+            "Arquivo": arquivo.name,
+        })
+
+    soma = round(sum(i["Valor (R$)"] for i in itens), 2)
+    total_nota = round(dados.get("valor_total_nota") or 0, 2)
+    conferencia = {
+        "Arquivo": arquivo.name,
+        "Origem": origem,
+        "Fornecedor": dados.get("fornecedor", ""),
+        "Nº nota": dados.get("numero", ""),
+        "Data": (dados.get("data_emissao") or "")[:10],
+        "Total da nota (R$)": total_nota,
+        "Soma dos itens (R$)": soma,
+        "Diferença (R$)": round(total_nota - soma, 2),
+        "Observação da IA": dados.get("observacao", ""),
+    }
+    return chave, itens, conferencia
+
+
 def main():
     regras = carregar_categorias()
-    arquivos = sorted(PASTA_NOTAS.rglob("*.xml"))
-    if not arquivos:
-        print(f"Nenhum arquivo .xml encontrado em: {PASTA_NOTAS}")
+    todos_arquivos = [a for a in PASTA_NOTAS.rglob("*") if a.is_file()]
+    # XML primeiro: se a mesma nota existir em XML e em PDF, vale o XML (é exato)
+    xmls = sorted(a for a in todos_arquivos if a.suffix.lower() == ".xml")
+    outros = sorted(a for a in todos_arquivos if a.suffix.lower() in leitor_ia.EXTENSOES)
+    ignorados = sorted(a for a in todos_arquivos
+                       if a.suffix.lower() not in leitor_ia.EXTENSOES | {".xml"}
+                       and not a.name.startswith("."))
+    if not xmls and not outros:
+        print(f"Nenhuma nota (.xml, .pdf, .jpg, .png) encontrada em: {PASTA_NOTAS}")
         sys.exit(1)
 
-    vistas, todos, problemas = set(), [], []
-    for arq in arquivos:
+    cliente = leitor_ia.criar_cliente() if outros else None
+    vistas, todos, problemas, conferencias = set(), [], [], []
+    for arq in xmls + outros:
         try:
-            chave, itens = ler_nota(arq, regras)
+            if arq.suffix.lower() == ".xml":
+                chave, itens = ler_nota(arq, regras)
+                conferencia = None
+            else:
+                chave, itens, conferencia = ler_nota_ia(arq, regras, cliente)
         except Exception as erro:
-            problemas.append(f"{arq.name}: {erro}")
+            problemas.append(f"{arq.relative_to(PASTA_NOTAS)}: {erro}")
             continue
         if chave in vistas:  # mesma nota salva duas vezes
             continue
         vistas.add(chave)
         todos.extend(itens)
+        if conferencia:
+            conferencias.append(conferencia)
+
+    if not todos:
+        for p in problemas:
+            print("Não consegui ler:", p)
+        print("Nenhuma nota pôde ser lida.")
+        sys.exit(1)
 
     df = pd.DataFrame(todos)
     df["Data"] = pd.to_datetime(df["Data"], errors="coerce")
-    df["Mês"] = df["Data"].dt.strftime("%Y-%m")
+    # sem data legível o item não pode sumir dos totais: vai para "SEM DATA"
+    df["Mês"] = df["Data"].dt.strftime("%Y-%m").fillna("SEM DATA")
     df["Unidades totais"] = df["Quantidade"] * df["Unid. por embalagem"]
 
     # Valor global de cada mês
@@ -178,6 +248,8 @@ def main():
         por_fornecedor.to_excel(xls, sheet_name="Por fornecedor", index=False)
         df.drop(columns="Mês").sort_values("Data").to_excel(xls, sheet_name="Todos os itens", index=False)
         sem_cat.drop(columns="Mês").to_excel(xls, sheet_name="Sem categoria", index=False)
+        if conferencias:
+            pd.DataFrame(conferencias).to_excel(xls, sheet_name="Conferir leitura IA", index=False)
         for aba in xls.sheets.values():
             for coluna in aba.columns:
                 largura = max(len(str(c.value or "")) for c in coluna)
@@ -195,8 +267,16 @@ def main():
     if len(sem_cat):
         print(f"\nATENÇÃO: {len(sem_cat)} item(ns) sem categoria. Veja a aba 'Sem categoria' "
               "e acrescente palavras-chave em categorias.csv.")
+    if conferencias:
+        divergentes = [c for c in conferencias if abs(c["Diferença (R$)"]) > 0.05
+                       or c["Observação da IA"]]
+        print(f"\n{len(conferencias)} nota(s) lida(s) pela IA (PDF/foto). Confira a aba "
+              "'Conferir leitura IA'" + (f" — {len(divergentes)} com diferença ou observação."
+                                         if divergentes else "."))
     for p in problemas:
         print("Não consegui ler:", p)
+    for a in ignorados:
+        print("Ignorado (formato não lido):", a.relative_to(PASTA_NOTAS))
     print(f"\nRelatório salvo em: {ARQ_RELATORIO}")
 
 
