@@ -26,8 +26,13 @@ Lê os arquivos **XML** das notas fiscais (NF-e e NFC-e), classifica cada item
    python custos.py
    ```
 3. Abra `relatorio_custos.xlsx`. Abas:
+   - **Total mensal** – valor global de cada mês, nº de notas e variação
+     em relação ao mês anterior
    - **Resumo por categoria** – total e % de cada categoria
-   - **Por mês** – categoria x mês
+   - **Valor por mês** – categoria x mês (R$)
+   - **Unidades por mês** – quantas unidades de cada produto por mês
+   - **Quantidades detalhadas** – por produto e mês: embalagens compradas,
+     unidades totais e custo por unidade
    - **Por fornecedor**
    - **Todos os itens** – cada produto de cada nota
    - **Sem categoria** – itens que o programa não soube classificar
@@ -44,6 +49,17 @@ Abra `categorias.csv` no Excel ou Bloco de Notas. Cada linha é
 A **ordem das linhas importa**: o item vai para a primeira categoria que
 combinar. Ex.: "SERINGA 5ML S/ AGULHA" cai em *Seringas* porque essa linha vem
 antes de *Agulhas*.
+
+## Como as unidades são contadas
+
+O programa olha a descrição do produto para saber quantas unidades vêm em
+cada embalagem: "SERINGA 5ML **CX 100**" comprada 3 vezes = **300 seringas**.
+Reconhece formatos como `CX 100`, `PCT 10`, `C/100`, `CAIXA COM 50`. Se a
+descrição não disser, conta 1 por embalagem — confira a coluna
+**Unid. por embalagem** na aba *Quantidades detalhadas*.
+
+Importante: os números são de **compras** (o que entrou pelas notas), não do
+consumo real. Se houver estoque parado, o uso do mês pode ser diferente.
 
 ## Limitações
 

@@ -60,6 +60,19 @@ def texto(elem, caminho) -> str:
     return achado.text.strip() if achado is not None and achado.text else ""
 
 
+# "CX 100", "PCT C/10", "C/100", "CAIXA COM 50"... -> quantas unidades vêm na embalagem.
+# Ignora medidas como "500ML", "1KG", "25X7".
+MEDIDAS = r"(?!\s*(?:ml|g|mg|kg|l|lt|mm|cm|m|mcg|ui|%|x)\b)(?![\d,.x])"
+EMBALAGEM = re.compile(
+    r"\b(?:cx|caixa|pct|pc|pacote|emb|embalagem|fd|fardo|kit)\.?\s*(?:c/|com)?\s*(\d+)" + MEDIDAS
+    + r"|\bc/\s*(\d+)" + MEDIDAS)
+
+
+def unidades_por_embalagem(descricao: str) -> int:
+    achado = EMBALAGEM.search(normalizar(descricao))
+    return int(achado.group(1) or achado.group(2)) if achado else 1
+
+
 def ler_nota(arquivo: Path, regras):
     raiz = ET.parse(arquivo).getroot()
     inf = raiz.find(".//nfe:infNFe", NS)
@@ -85,6 +98,7 @@ def ler_nota(arquivo: Path, regras):
             "Produto": descricao,
             "Quantidade": num(prod, "nfe:qCom"),
             "Unidade": texto(prod, "nfe:uCom"),
+            "Unid. por embalagem": unidades_por_embalagem(descricao),
             "Valor (R$)": round(valor, 2),
             "Categoria": classificar(descricao, regras),
             "Chave": chave,
@@ -115,6 +129,36 @@ def main():
     df = pd.DataFrame(todos)
     df["Data"] = pd.to_datetime(df["Data"], errors="coerce")
     df["Mês"] = df["Data"].dt.strftime("%Y-%m")
+    df["Unidades totais"] = df["Quantidade"] * df["Unid. por embalagem"]
+
+    # Valor global de cada mês
+    total_mensal = df.groupby("Mês").agg(**{
+        "Valor total (R$)": ("Valor (R$)", "sum"),
+        "Nº de notas": ("Chave", "nunique"),
+        "Nº de itens": ("Produto", "count"),
+    }).reset_index()
+    total_mensal["Variação vs mês anterior (%)"] = (
+        total_mensal["Valor total (R$)"].pct_change() * 100).round(1)
+    total_mensal = pd.concat([total_mensal, pd.DataFrame([{
+        "Mês": "TOTAL GERAL",
+        "Valor total (R$)": total_mensal["Valor total (R$)"].sum(),
+        "Nº de notas": df["Chave"].nunique(),
+        "Nº de itens": len(df),
+    }])], ignore_index=True)
+
+    # Quantidades por produto e mês
+    chaves = ["Categoria", "Produto", "Unidade", "Unid. por embalagem"]
+    quantidades = df.groupby(chaves + ["Mês"]).agg(**{
+        "Qtd. comprada (embalagens)": ("Quantidade", "sum"),
+        "Unidades totais": ("Unidades totais", "sum"),
+        "Valor (R$)": ("Valor (R$)", "sum"),
+    }).reset_index()
+    quantidades["Custo por unidade (R$)"] = (
+        quantidades["Valor (R$)"] / quantidades["Unidades totais"]).round(4)
+    quantidades = quantidades.sort_values(["Mês", "Categoria", "Produto"])
+    unidades_mes = df.pivot_table(index=["Categoria", "Produto"], columns="Mês",
+                                  values="Unidades totais", aggfunc="sum", fill_value=0,
+                                  margins=True, margins_name="TOTAL")
 
     resumo = (df.groupby("Categoria")["Valor (R$)"].sum().sort_values(ascending=False)
                 .reset_index())
@@ -130,8 +174,11 @@ def main():
     sem_cat = df[df["Categoria"] == SEM_CATEGORIA]
 
     with pd.ExcelWriter(ARQ_RELATORIO, engine="openpyxl") as xls:
+        total_mensal.to_excel(xls, sheet_name="Total mensal", index=False)
         resumo.to_excel(xls, sheet_name="Resumo por categoria", index=False)
-        por_mes.to_excel(xls, sheet_name="Por mês")
+        por_mes.to_excel(xls, sheet_name="Valor por mês")
+        unidades_mes.to_excel(xls, sheet_name="Unidades por mês")
+        quantidades.to_excel(xls, sheet_name="Quantidades detalhadas", index=False)
         por_fornecedor.to_excel(xls, sheet_name="Por fornecedor", index=False)
         df.drop(columns="Mês").sort_values("Data").to_excel(xls, sheet_name="Todos os itens", index=False)
         sem_cat.drop(columns="Mês").to_excel(xls, sheet_name="Sem categoria", index=False)
@@ -142,9 +189,12 @@ def main():
             for linha in aba.iter_rows():
                 for c in linha:
                     if isinstance(c.value, float):
-                        c.number_format = '#,##0.00'
+                        c.number_format = '#,##0.00' if c.value % 1 else '#,##0'
 
-    print(f"Notas lidas: {len(vistas)}  |  Itens: {len(df)}")
+    print(f"Notas lidas: {len(vistas)}  |  Itens: {len(df)}\n")
+    print("TOTAL MENSAL")
+    print(total_mensal.drop(columns="Variação vs mês anterior (%)").to_string(index=False))
+    print("\nPOR CATEGORIA")
     print(resumo.to_string(index=False))
     if len(sem_cat):
         print(f"\nATENÇÃO: {len(sem_cat)} item(ns) sem categoria. Veja a aba 'Sem categoria' "
