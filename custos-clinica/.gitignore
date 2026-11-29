@@ -3,3 +3,4 @@ notas/*
 !notas/exemplos/
 relatorio_custos.xlsx
 lidas_pela_ia/
+__pycache__/
