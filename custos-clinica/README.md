@@ -26,9 +26,8 @@ Lê os arquivos **XML** das notas fiscais (NF-e e NFC-e), classifica cada item
    python custos.py
    ```
 3. Abra `relatorio_custos.xlsx`. Abas:
-   - **Total mensal** – valor global de cada mês, nº de notas e variação
-     em relação ao mês anterior
-   - **Resumo por categoria** – total e % de cada categoria
+   - **Total mensal** – valor global de cada mês e nº de notas
+   - **Resumo por categoria** – total de cada categoria
    - **Valor por mês** – categoria x mês (R$)
    - **Unidades por mês** – quantas unidades de cada produto por mês
    - **Quantidades detalhadas** – por produto e mês: embalagens compradas,

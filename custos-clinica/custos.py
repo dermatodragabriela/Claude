@@ -137,8 +137,6 @@ def main():
         "Nº de notas": ("Chave", "nunique"),
         "Nº de itens": ("Produto", "count"),
     }).reset_index()
-    total_mensal["Variação vs mês anterior (%)"] = (
-        total_mensal["Valor total (R$)"].pct_change() * 100).round(1)
     total_mensal = pd.concat([total_mensal, pd.DataFrame([{
         "Mês": "TOTAL GERAL",
         "Valor total (R$)": total_mensal["Valor total (R$)"].sum(),
@@ -162,9 +160,7 @@ def main():
 
     resumo = (df.groupby("Categoria")["Valor (R$)"].sum().sort_values(ascending=False)
                 .reset_index())
-    resumo["% do total"] = (resumo["Valor (R$)"] / resumo["Valor (R$)"].sum() * 100).round(1)
-    total = pd.DataFrame([{"Categoria": "TOTAL", "Valor (R$)": resumo["Valor (R$)"].sum(),
-                           "% do total": 100.0}])
+    total = pd.DataFrame([{"Categoria": "TOTAL", "Valor (R$)": resumo["Valor (R$)"].sum()}])
     resumo = pd.concat([resumo, total], ignore_index=True)
 
     por_mes = df.pivot_table(index="Categoria", columns="Mês", values="Valor (R$)",
@@ -193,7 +189,7 @@ def main():
 
     print(f"Notas lidas: {len(vistas)}  |  Itens: {len(df)}\n")
     print("TOTAL MENSAL")
-    print(total_mensal.drop(columns="Variação vs mês anterior (%)").to_string(index=False))
+    print(total_mensal.to_string(index=False))
     print("\nPOR CATEGORIA")
     print(resumo.to_string(index=False))
     if len(sem_cat):
