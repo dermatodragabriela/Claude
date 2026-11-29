@@ -1,0 +1,4 @@
+# dados reais da clínica não vão para o GitHub
+notas/*
+!notas/exemplos/
+relatorio_custos.xlsx
